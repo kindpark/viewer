@@ -1,5 +1,6 @@
 package com.example.demo.collector.service;
 
+import com.example.demo.card.mapper.CardMapper;
 import com.example.demo.collector.dto.CardJsonDto;
 import com.example.demo.collector.dto.EventJsonDto;
 import com.example.demo.collector.dto.RankingResponseDto;
@@ -7,7 +8,6 @@ import com.example.demo.card.entity.Card;
 import com.example.demo.event.entity.Event;
 import com.example.demo.ranking.entity.EventRankingSnapshot;
 import com.example.demo.player.entity.Player;
-import com.example.demo.card.repository.CardRepository;
 import com.example.demo.ranking.repository.EventRankingSnapshotRepository;
 import com.example.demo.event.repository.EventRepository;
 import com.example.demo.player.repository.PlayerRepository;
@@ -39,7 +39,7 @@ public class SekaiDataCollector {
     private final EventRankingSnapshotRepository snapshotRepository;
     private final PlayerRepository playerRepository;
     private final EventRepository eventRepository;
-    private final CardRepository cardRepository;
+    private final CardMapper cardMapper;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final RankingCacheEvictor cacheEvictor;
     private final TransactionTemplate transactionTemplate;
@@ -106,7 +106,11 @@ public class SekaiDataCollector {
                         CDN_THUMB_URL + asset + "_after_training.webp"
                 ));
             }
-            cardRepository.saveAll(entities);
+            if(entities.isEmpty()){
+                log.warn("엔티티가 없음");
+                return;
+            }
+            cardMapper.upsertAll(entities);
             log.info("카드 마스터 동기화 완료 ({}건)", entities.size());
         } catch (Exception e) {
             log.error("카드 마스터 동기화 에러", e);
