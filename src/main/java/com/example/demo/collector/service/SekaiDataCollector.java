@@ -1,16 +1,17 @@
 package com.example.demo.collector.service;
 
+import com.example.demo.card.mapper.CardMapper;
 import com.example.demo.collector.dto.CardJsonDto;
 import com.example.demo.collector.dto.EventJsonDto;
 import com.example.demo.collector.dto.RankingResponseDto;
-import com.example.demo.card.entity.CardMaster;
+import com.example.demo.card.entity.Card;
 import com.example.demo.event.entity.Event;
+import com.example.demo.player.mapper.PlayerMapper;
 import com.example.demo.ranking.entity.EventRankingSnapshot;
 import com.example.demo.player.entity.Player;
-import com.example.demo.card.repository.CardMasterRepository;
+import com.example.demo.ranking.mapper.SnapshotMapper;
 import com.example.demo.ranking.repository.EventRankingSnapshotRepository;
 import com.example.demo.event.repository.EventRepository;
-import com.example.demo.player.repository.PlayerRepository;
 import com.example.demo.ranking.service.RankingCacheEvictor;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -33,13 +34,13 @@ import java.util.*;
 @RequiredArgsConstructor
 @Slf4j
 public class SekaiDataCollector {
-
     // 기존: private final RestTemplate restTemplate = new RestTemplate();
     private final RestTemplate restTemplate = buildRestTemplate();
     private final EventRankingSnapshotRepository snapshotRepository;
-    private final PlayerRepository playerRepository;
+    private final PlayerMapper playerMapper;
+    private final SnapshotMapper snapshotMapper;
     private final EventRepository eventRepository;
-    private final CardMasterRepository cardMasterRepository;
+    private final CardMapper cardMapper;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final RankingCacheEvictor cacheEvictor;
     private final TransactionTemplate transactionTemplate;
@@ -90,13 +91,13 @@ public class SekaiDataCollector {
             if (json == null || json.isBlank()) return;
 
             CardJsonDto[] cards = objectMapper.readValue(json, CardJsonDto[].class);
-            List<CardMaster> entities = new ArrayList<>();
+            List<Card> entities = new ArrayList<>();
 
             for (CardJsonDto dto : cards) {
                 if (dto.getId() == null || dto.getAssetbundleName() == null) continue;
                 String asset = dto.getAssetbundleName();
 
-                entities.add(new CardMaster(
+                entities.add(new Card(
                         dto.getId(),
                         dto.getCharacterId(),
                         dto.getAttrType(),
@@ -106,7 +107,11 @@ public class SekaiDataCollector {
                         CDN_THUMB_URL + asset + "_after_training.webp"
                 ));
             }
-            cardMasterRepository.saveAll(entities);
+            if(entities.isEmpty()){
+                log.warn("엔티티가 없음");
+                return;
+            }
+            cardMapper.upsertAll(entities);
             log.info("카드 마스터 동기화 완료 ({}건)", entities.size());
         } catch (Exception e) {
             log.error("카드 마스터 동기화 에러", e);
@@ -191,8 +196,8 @@ public class SekaiDataCollector {
 
             if (!snapshotList.isEmpty()) {
                 transactionTemplate.executeWithoutResult(status -> {
-                    playerRepository.saveAll(playerMap.values());
-                    snapshotRepository.saveAll(snapshotList);
+                    playerMapper.upsertAll(playerMap.values());
+                    snapshotMapper.insertAll(snapshotList);
                     cacheEvictor.evictAfterCommit();
                 });
                 log.info("랭킹 수집 완료: event {} / {}건 스냅샷, {}명 유저", currentEventId,

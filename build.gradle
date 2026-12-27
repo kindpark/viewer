@@ -26,6 +26,9 @@ dependencies {
     runtimeOnly 'org.postgresql:postgresql'
     runtimeOnly 'com.mysql:mysql-connector-j'
 
+    // 2-1. Mybatis
+    implementation 'org.mybatis.spring.boot:mybatis-spring-boot-starter:4.1.0'
+
     // 3. Lombok
     compileOnly 'org.projectlombok:lombok'
     annotationProcessor 'org.projectlombok:lombok'

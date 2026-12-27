@@ -10,7 +10,7 @@ import java.util.Collection;
 import java.util.List;
 
 public interface EventRankingSnapshotRepository extends JpaRepository<EventRankingSnapshot, Long> {
-
+    /*
     List<EventRankingSnapshot> findByEventIdAndUserIdOrderByRecordedAtAsc(Integer eventId, Long userId);
 
     //최신 스냅샷만 단일 테이블에서 조회
