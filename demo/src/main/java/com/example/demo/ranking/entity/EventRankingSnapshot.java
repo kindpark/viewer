@@ -1,4 +1,4 @@
-package com.example.demo.entity;
+package com.example.demo.ranking.entity;
 
 import jakarta.persistence.*;
 import lombok.Getter;

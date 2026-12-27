@@ -1,13 +1,13 @@
-package com.example.demo.service; // 기존 파일의 package 줄에 맞추세요
+package com.example.demo.ranking.service; // 기존 파일의 package 줄에 맞추세요
 
-import com.example.demo.dto.CutoffTrendResponseDto;
-import com.example.demo.dto.SnapshotDto;
-import com.example.demo.entity.CardMaster;
-import com.example.demo.entity.Event;
-import com.example.demo.entity.EventRankingSnapshot;
-import com.example.demo.repository.CardMasterRepository;
-import com.example.demo.repository.EventRankingSnapshotRepository;
-import com.example.demo.repository.EventRepository;
+import com.example.demo.ranking.dto.CutoffTrendResponseDto;
+import com.example.demo.ranking.dto.SnapshotDto;
+import com.example.demo.card.entity.CardMaster;
+import com.example.demo.event.entity.Event;
+import com.example.demo.ranking.entity.EventRankingSnapshot;
+import com.example.demo.card.repository.CardMasterRepository;
+import com.example.demo.ranking.repository.EventRankingSnapshotRepository;
+import com.example.demo.event.repository.EventRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.Cacheable;

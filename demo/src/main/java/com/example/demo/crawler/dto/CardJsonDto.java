@@ -1,4 +1,4 @@
-package com.example.demo.dto; // 기존 파일의 package 줄에 맞추세요
+package com.example.demo.crawler.dto; // 기존 파일의 package 줄에 맞추세요
 
 import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;

@@ -1,9 +1,9 @@
-package com.example.demo.service; // 기존 파일의 package 줄에 맞추세요
+package com.example.demo.crawler.service; // 기존 파일의 package 줄에 맞추세요
 
-import com.example.demo.dto.RankingResponseDto;
-import com.example.demo.entity.Event;
-import com.example.demo.repository.EventRankingSnapshotRepository;
-import com.example.demo.repository.EventRepository;
+import com.example.demo.crawler.dto.RankingResponseDto;
+import com.example.demo.event.entity.Event;
+import com.example.demo.ranking.repository.EventRankingSnapshotRepository;
+import com.example.demo.event.repository.EventRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
