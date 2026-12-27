@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.player.mapper.PlayerMapper">
+    <insert id="upsertAll">
+        INSERT INTO player
+        (user_id, name, user_profile_json)
+        VALUES
+        <foreach collection="players" item="p" separator=",">
+            (#{p.userId},
+            #{p.name},
+            #{p.rowJson})
+        </foreach>
+        ON CONFLICT (user_id) DO UPDATE SET
+        user_id = EXCLUDED.user_id,
+        name = EXCLUDED.name,
+        user_profile_json = COALESCE(EXCLUDED.user_profile_json, player.user_profile_json)
+    </insert>
+</mapper>
