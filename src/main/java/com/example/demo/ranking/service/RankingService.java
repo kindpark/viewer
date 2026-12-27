@@ -1,17 +1,16 @@
 package com.example.demo.ranking.service; // 기존 파일의 package 줄에 맞추세요
 
-import com.example.demo.ranking.dto.CutoffTrendResponseDto;
-import com.example.demo.ranking.dto.SnapshotDto;
-import com.example.demo.card.entity.Card;
 import com.example.demo.event.entity.Event;
-import com.example.demo.ranking.entity.EventRankingSnapshot;
-import com.example.demo.card.repository.CardRepository;
-import com.example.demo.ranking.repository.EventRankingSnapshotRepository;
 import com.example.demo.event.repository.EventRepository;
+import com.example.demo.ranking.dto.CutoffTrendResponseDto;
+import com.example.demo.ranking.dto.LatestRankingRow;
+import com.example.demo.ranking.dto.SnapshotDto;
+import com.example.demo.ranking.entity.EventRankingSnapshot;
+import com.example.demo.ranking.mapper.RankingMapper;
+import com.example.demo.ranking.repository.EventRankingSnapshotRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.Cacheable;
-import org.springframework.cglib.core.Local;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -30,7 +29,7 @@ public class RankingService {
             "https://storage.sekai.best/sekai-jp-assets/thumbnail/chara/res001_no001_normal.webp";
 
     private final EventRankingSnapshotRepository snapshotRepository;
-    private final CardRepository cardRepository;
+    private final RankingMapper rankingMapper;
     private final EventRepository eventRepository;
 
     //최신 리더보드: 스냅샷에 저장된 cardId로 카드 마스터를 매핑
@@ -38,52 +37,40 @@ public class RankingService {
 
     @Cacheable(value="latestRanking", key="#eventId", sync=true)
     public List<SnapshotDto> getLatestRanking(Integer eventId) {
-        List<EventRankingSnapshot> snapshots = snapshotRepository.findLatestRankingByEventId(eventId);
-        if (snapshots.isEmpty()) {
+        List<LatestRankingRow> rows = rankingMapper.findLatestRanking(eventId);
+        if (rows.isEmpty()) {
             return List.of();
         }
 
-        Set<Long> cardIds = snapshots.stream()
-                .map(EventRankingSnapshot::getCardId)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toSet());
-
-        Map<Long, Card> cardMap = cardRepository.findAllById(cardIds).stream()
-                .collect(Collectors.toMap(Card::getId, c -> c, (a, b) -> a));
-        //카드가 올바로 전달됐는지 확인하는 디버거
-        log.debug("리더보드 조회 event={} 카드 {}종 / 마스터 매핑 {}종", eventId, cardIds.size(), cardMap.size());
-
-        return snapshots.stream().map(s -> {
-            String name = (s.getUserName() != null && !s.getUserName().isBlank()) ? s.getUserName() : "Unknown";
+        return rows.stream().map(row -> {
+            String name = (row.userName() != null && !row.userName().isBlank()) ? row.userName() : "Unknown";
             String iconUrl = DEFAULT_ICON_URL;
             String attrType = null;
             Integer rarity = null;
             boolean afterTraining = false;
-
-            Card card = s.getCardId() != null ? cardMap.get(s.getCardId()) : null;
-            if (card != null) {
-                rarity = card.getRarity();
-                attrType = card.getAttrType();
+            if (row.masterCardId() != null) {
+                rarity = row.rarity();
+                attrType = row.attrType();
                 // 3성 미만 카드는 특훈 후 이미지가 없으므로 normal로 대체
                 boolean canAfter = rarity == null || rarity >= 3;
-                afterTraining = Boolean.TRUE.equals(s.getAfterTraining()) && canAfter;
-                iconUrl = afterTraining ? card.getAfterTrainingImageUrl() : card.getNormalImageUrl();
-            } else if (s.getCardId() != null) {
+                afterTraining = Boolean.TRUE.equals(row.afterTraining()) && canAfter;
+                iconUrl = afterTraining ? row.afterTrainingImageUrl() : row.normalImageUrl();
+            } else if (row.cardId() != null) {
                 //카드 마스터가 올바로 전송됐는지 확인하는 디버거
-                log.warn("카드 마스터에 없는 cardId={} (user {})", s.getCardId(), s.getUserId());
+                log.warn("카드 마스터에 없는 cardId={} (user {})", row.cardId(), row.userId());
             }
 
             return new SnapshotDto(
-                    s.getUserId(),
+                    row.userId(),
                     name,
-                    s.getRankNum(),
-                    s.getScore(),
-                    s.getRecordedAt(),
+                    row.rankNum(),
+                    row.score(),
+                    row.recordedAt(),
                     iconUrl,
                     attrType,
                     rarity,
                     afterTraining,
-                    s.getCardLevel()
+                    row.cardLevel()
             );
         }).collect(Collectors.toList());
     }
