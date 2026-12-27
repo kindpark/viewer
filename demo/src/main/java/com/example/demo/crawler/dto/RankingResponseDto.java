@@ -1,5 +1,5 @@
 /*
-package com.example.demo.dto;
+package com.example.demo.crawler.dto;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -43,7 +43,7 @@ public class RankingResponseDto {
         }
     }
 }
-*/package com.example.demo.dto; // 기존 파일의 package 줄에 맞추세요
+*/package com.example.demo.crawler.dto; // 기존 파일의 package 줄에 맞추세요
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;

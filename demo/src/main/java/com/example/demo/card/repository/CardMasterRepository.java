@@ -1,6 +1,6 @@
-package com.example.demo.repository;
+package com.example.demo.card.repository;
 
-import com.example.demo.entity.CardMaster;
+import com.example.demo.card.entity.CardMaster;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface CardMasterRepository extends JpaRepository<CardMaster, Long> {

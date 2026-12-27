@@ -1,6 +1,6 @@
-package com.example.demo.repository;
+package com.example.demo.event.repository;
 
-import com.example.demo.entity.Event;
+import com.example.demo.event.entity.Event;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;

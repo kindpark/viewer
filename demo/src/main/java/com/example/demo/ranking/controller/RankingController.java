@@ -1,14 +1,14 @@
-package com.example.demo.controller;
+package com.example.demo.ranking.controller;
 
-import com.example.demo.dto.CutoffTrendResponseDto;
-import com.example.demo.dto.SnapshotDto;
-import com.example.demo.entity.Event;
-import com.example.demo.entity.EventRankingSnapshot;
-import com.example.demo.entity.Player;
-import com.example.demo.repository.EventRankingSnapshotRepository;
-import com.example.demo.repository.EventRepository;
-import com.example.demo.repository.PlayerRepository;
-import com.example.demo.service.RankingService;
+import com.example.demo.ranking.dto.CutoffTrendResponseDto;
+import com.example.demo.ranking.dto.SnapshotDto;
+import com.example.demo.event.entity.Event;
+import com.example.demo.ranking.entity.EventRankingSnapshot;
+import com.example.demo.player.entity.Player;
+import com.example.demo.ranking.repository.EventRankingSnapshotRepository;
+import com.example.demo.event.repository.EventRepository;
+import com.example.demo.player.repository.PlayerRepository;
+import com.example.demo.ranking.service.RankingService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;

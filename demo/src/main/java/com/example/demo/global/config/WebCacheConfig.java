@@ -1,4 +1,4 @@
-package com.example.demo.config;
+package com.example.demo.global.config;
 
 import org.hibernate.annotations.DialectOverride;
 import org.springframework.context.annotation.Configuration;
