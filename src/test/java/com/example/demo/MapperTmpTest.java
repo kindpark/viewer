@@ -13,11 +13,17 @@ class MapperTmpTest {
     @Autowired SekaiDataCollector collector;
     @Autowired RankingService rankingService;
 
-    @Test void cards() { collector.syncCards(); }
+    @Test
+    void cards() { collector.syncCards(); }
 
-    @Test void ranking() { collector.collectRankingData(); }
+    @Test
+    void ranking() { collector.collectRankingData(); }
 
-    @Test void latest() {
-        System.out.println("조회 건수=" + rankingService.getLatestRanking(230).size());
+    @Test
+    void latest() {
+        collector.collectRankingData();
+        var list = rankingService.getLatestRanking(231);
+        System.out.println("조회 건수=" + list.size());
+        System.out.println("카드 매핑=" + list.stream().filter(d -> d.getRarity() != null).count());
     }
 }
