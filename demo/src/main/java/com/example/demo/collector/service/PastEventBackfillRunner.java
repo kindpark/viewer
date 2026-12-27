@@ -1,9 +1,10 @@
-package com.example.demo.crawler.service; // 기존 파일의 package 줄에 맞추세요
+package com.example.demo.collector.service;
 
-import com.example.demo.crawler.dto.RankingResponseDto;
+import com.example.demo.collector.dto.RankingResponseDto;
 import com.example.demo.event.entity.Event;
 import com.example.demo.ranking.repository.EventRankingSnapshotRepository;
 import com.example.demo.event.repository.EventRepository;
+import com.example.demo.ranking.service.RankingCacheEvictor;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -11,6 +12,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.cglib.core.Local;
 import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -25,24 +27,22 @@ import org.springframework.web.client.RestTemplate;
 
 import java.sql.Timestamp;
 import java.sql.Types;
-import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.OffsetDateTime;
-import java.time.ZoneId;
+import java.time.*;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 
 /**
- * 수집을 시작하기 전의 지난 이벤트(기본 1~218번)를 한 번만 가져와 저장하는 일회성 작업.
+ * 수집을 시작하기 전의 지난 이벤트를 가져와 저장하는 일회성 작업.
  *
  * - backfill.enabled=true 일 때만 동작한다. (Docker: -e BACKFILL_ENABLED=true)
  * - 이벤트마다 sekai.best의 시점 목록을 받아 시점 N개(기본 15개)를 고르고, 그 시점의 랭킹을 받아 저장한다.
  *   N=1이면 마지막 시점(최종 순위) 하나만 받는다.
- * - 이미 스냅샷이 있는 이벤트는 건너뛰므로 다시 실행해도 안전하다 (중간에 멈췄다면 이어서 진행).
+ * - 이미 저장된 시점은 건너뛰고 빠진 시점만 채우므로 다시 실행해도 안전하다. (중간에 멈췄다면 이어서 진행).
+ * - 최종 집계 전인 이벤트는 건너뛴다. 종료 30분 뒤부터 대상이 된다.
  * - 요청 사이에 간격을 두고, 429/403이 오면 즉시 중단한다.
- * - 끝나면 BACKFILL_ENABLED를 제거하고 컨테이너를 다시 띄우세요.
+ * - 끝나면 BACKFILL_ENABLED를 제거하고 컨테이너를 다시 띄우도록 한다.
  *
- * 환경 변수: BACKFILL_ENABLED, BACKFILL_FROM(기본 1), BACKFILL_TO(기본 218),
+ * 환경 변수: BACKFILL_ENABLED, BACKFILL_FROM(기본 1), BACKFILL_TO(기본 0 = DB의 최신 이벤트까지),
  *            BACKFILL_SAMPLES(기본 15), BACKFILL_DELAY(요청 간격 ms, 기본 1000)
  */
 @Component
@@ -54,9 +54,9 @@ public class PastEventBackfillRunner {
     private static final String TIME_URL = "https://api.sekai.best/event/{eventId}/rankings/time?region=jp";
     private static final String RANKING_URL =
             "https://api.sekai.best/event/{eventId}/rankings?region=jp&timestamp={timestamp}";
-    private static final ZoneId ZONE = ZoneId.of("Asia/Tokyo"); // 기존 수집 코드와 같은 시간대
     private static final int MAX_CONSECUTIVE_FAILURES = 5;
-    private static final Set<Integer> TARGET_RANKS = buildTargetRanks();
+    /** 종료 시각을 모르는 이벤트는 마지막 시점이 이보다 최근이면 진행 중으로 본다 */
+    private static final Duration ONGOING_THRESHOLD = Duration.ofHours(2);
 
     private static final String INSERT_SQL =
             "INSERT INTO event_ranking_snapshot " +
@@ -74,10 +74,12 @@ public class PastEventBackfillRunner {
     private final EventRepository eventRepository;
     private final JdbcTemplate jdbcTemplate;
     private final TransactionTemplate txTemplate;
+    // 캐시 삭제
+    private final RankingCacheEvictor cacheEvictor;
 
     @Value("${backfill.from:1}")
     private int fromEvent;
-    @Value("${backfill.to:218}")
+    @Value("${backfill.to:0}")
     private int toEvent;
     @Value("${backfill.samples:15}")
     private int samplesPerEvent;
@@ -100,22 +102,23 @@ public class PastEventBackfillRunner {
     }
 
     private void run() {
-        int total = toEvent - fromEvent + 1;
+        int lastEvent = toEvent > 0 ? toEvent : findLatestEventId();
+        if (lastEvent < fromEvent) {
+            log.error("[backfill] 대상 이벤트가 없습니다 ({}~{}). event 테이블이 비어 있다면 BACKFILL_TO를 지정하세요.",
+                    fromEvent, lastEvent);
+            return;
+        }
+        int total = lastEvent - fromEvent + 1;
         log.info("[backfill] 시작: 이벤트 {}~{}, 이벤트당 시점 {}개, 요청 간격 {}ms",
-                fromEvent, toEvent, samplesPerEvent, delayMs);
+                fromEvent, lastEvent, samplesPerEvent, delayMs);
 
         int imported = 0;
         int skipped = 0;
         int failed = 0;
         int consecutiveFailures = 0;
-
-        for (int eventId = fromEvent; eventId <= toEvent; eventId++) {
+        for (int eventId = fromEvent; eventId <= lastEvent; eventId++) {
             int order = eventId - fromEvent + 1;
             try {
-                if (snapshotRepository.existsByEventId(eventId)) {
-                    skipped++;
-                    continue;
-                }
                 if (importEvent(eventId, order, total)) {
                     imported++;
                 } else {
@@ -142,10 +145,18 @@ public class PastEventBackfillRunner {
                 }
             }
         }
-        log.info("[backfill] 종료: 저장 {}건, 건너뜀 {}건, 실패 {}건", imported, skipped, failed);
+        log.info("[backfill] 종료: 이벤트 저장 {}개, 건너뜀 {}개, 실패 {}개", imported, skipped, failed);
     }
 
     private boolean importEvent(int eventId, int order, int total) throws Exception {
+        // 종료 시각을 알면 API를 부르기 전에 판단한다
+        LocalDateTime aggregateAt = eventRepository.findById(eventId).map(Event::getAggregateAt).orElse(null);
+        // 종료 시간을 안다면 API를 부르기 전 판단
+        if (aggregateAt != null && isBeforeFinal(aggregateAt)) {
+            log.info("[backfill] event {}: 아직 최종 집계 전이라 건너뜀 ({}/{})", eventId, order, total);
+            return false;
+        }
+
         List<Stamp> stamps = fetchStamps(eventId);
         sleep();
         if (stamps.isEmpty()) {
@@ -153,26 +164,50 @@ public class PastEventBackfillRunner {
             return false;
         }
 
+        // 종료 시각을 모르면(null이거나 event 행이 없음) 마지막 시점이 최근인지로 판단한다
+        Stamp lastStamp = stamps.getLast();
+        if (aggregateAt == null && isRecent(lastStamp)) {
+            log.info("[backfill] event {}: 종료 시각을 모르고 최근까지 집계 중이라 건너뜀 ({}/{})", eventId, order, total);
+            return false;
+        }
+
         List<Stamp> picked = pickEvenly(stamps, samplesPerEvent);
+        List<LocalDateTime> savedTimes = snapshotRepository.findDistinctRecordedAtByEventId(eventId);
         List<Row> rows = new ArrayList<>();
         Set<LocalDateTime> usedTimes = new HashSet<>();
 
-        for (Stamp stamp : picked) {
-            LocalDateTime recordedAt = LocalDateTime.ofInstant(stamp.instant(), ZONE).truncatedTo(ChronoUnit.MINUTES);
-            if (!usedTimes.add(recordedAt)) continue; // 같은 분에 겹치는 시점은 한 번만
+        int requestedTimes = 0; // 실제로 API에 요청한 시점 수 (로그용)
 
+        for (Stamp stamp : picked) {
+            // Stamp(Instant) -> 도쿄 시간 기준 LocalDateTime(분 단위 절사) 변환
+            LocalDateTime recordedAt = stamp.instant()
+                    .atZone(ZoneId.of("Asia/Tokyo"))
+                    .toLocalDateTime()
+                    .truncatedTo(ChronoUnit.MINUTES);
+            if (!usedTimes.add(recordedAt)) continue; // 같은 분에 겹치는 시점은 한 번만
+            // 마지막 시점(최종 순위)과 일반 시점(중간 추이)의 중복 판별 기준을 분리:
+            // 일반 시점 기준(±15분 오차 허용)을 마지막 시점에도 쓰면, 종료 10분 전 데이터 때문에 최종 순위 수집이 누락될 수 있음
+            boolean saved = stamp.equals(lastStamp)
+                    ? finalSaved(savedTimes, recordedAt)
+                    : alreadySaved(savedTimes, recordedAt);
+
+            if(saved) continue;
+            requestedTimes++;
             List<RankingResponseDto.RankingItem> items = fetchRankings(eventId, stamp.raw());
             sleep();
 
             for (RankingResponseDto.RankingItem item : items) {
-                Integer rank = item.getRank();
-                if (rank == null || !TARGET_RANKS.contains(rank)) continue;
+                if (!RankingCollectPolicy.isTarget(item)) continue;
                 rows.add(toRow(eventId, recordedAt, item));
             }
         }
 
+        if (requestedTimes == 0) {
+            log.info("[backfill] event {}: 이미 모두 저장되어 있어 건너뜀 ({}/{})", eventId, order, total);
+            return false;
+        }
         if (rows.isEmpty()) {
-            log.warn("[backfill] event {}: 저장할 랭킹이 없어 건너뜀", eventId);
+            log.warn("[backfill] event {}: 시점 {}개를 요청했지만 API에 저장할 랭킹이 없음", eventId, requestedTimes);
             return false;
         }
 
@@ -180,16 +215,32 @@ public class PastEventBackfillRunner {
             eventRepository.save(new Event(eventId)); // 목록에 보이려면 event 행이 필요
         }
         // 이벤트 하나는 한 트랜잭션: 실패하면 그 이벤트만 통째로 취소되어 다음 실행 때 다시 시도됨
-        //txTemplate.executeWithoutResult(status -> insertRows(rows));
-        // 기존: txTemplate.executeWithoutResult(status -> insertRows(rows));
-        // 변경: player 먼저 저장 후 snapshot 저장
+        // player 먼저 저장 후 snapshot 저장
         txTemplate.executeWithoutResult(status -> {
             insertPlayers(rows);
             insertRows(rows);
+            // 캐시 삭제
+            cacheEvictor.evictAfterCommit();;
         });
+        long savedTimeCount = rows.stream().map(Row::recordedAt).distinct().count();
         log.info("[backfill] event {} 저장 완료: 시점 {}개, 행 {}개 ({}/{})",
-                eventId, usedTimes.size(), rows.size(), order, total);
+                eventId, savedTimeCount, rows.size(), order, total);
         return true;
+    }
+
+    private int findLatestEventId() {
+        return eventRepository.findAllByOrderByEventIdDesc().stream()
+                .findFirst().map(Event::getEventId).orElse(0);
+    }
+
+    /** 종료 직후에는 순위가 더 바뀔 수 있어, 수집기와 같은 유예 시간이 지나야 최종으로 본다 */
+    private boolean isBeforeFinal(LocalDateTime aggregateAt) {
+        LocalDateTime finalAt = aggregateAt.plusMinutes(RankingCollectPolicy.FINAL_SNAPSHOT_DELAY_MINUTES);
+        return LocalDateTime.now(RankingCollectPolicy.ZONE).isBefore(finalAt);
+    }
+
+    private boolean isRecent(Stamp lastStamp) {
+        return lastStamp.instant().isAfter(Instant.now().minus(ONGOING_THRESHOLD));
     }
 
     // ───────────────────────── 외부 호출 ─────────────────────────
@@ -237,9 +288,7 @@ public class PastEventBackfillRunner {
     // ───────────────────────── 저장 ─────────────────────────
 
     private Row toRow(int eventId, LocalDateTime recordedAt, RankingResponseDto.RankingItem item) {
-        long userId = item.getUserId() != null
-                ? item.getUserId()
-                : (long) Math.abs(String.valueOf(item.getName()).hashCode()); // 기존 수집 코드와 같은 방식
+        long userId = RankingCollectPolicy.resolveUserId(item);
         RankingResponseDto.UserCard card = item.getUserCard();
         return new Row(
                 eventId, userId, item.getName(), item.getRank(), item.getScoreAsLong(), recordedAt,
@@ -351,19 +400,37 @@ public class PastEventBackfillRunner {
         }
     }
 
+    private boolean alreadySaved(List<LocalDateTime> savedTimes, LocalDateTime target) {
+        Duration duration = Duration.ofMinutes(15);
+        // savedTimes 중 하나라도 target과의 차이가 15분 이하이면 true
+        Duration diff;
+        for (LocalDateTime savedTime : savedTimes) {
+            diff = Duration.between(savedTime, target).abs();
+            if (diff.compareTo(duration) <= 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+    /**
+     * 마지막 시점 중복 판별하는 메서드이다.
+     * API와 수집기 사이 미세 시차만 허용, (최종 시각 - 2분) 이상인 데이터가 있을 때만 이미 저장된 것으로 본다.
+     *
+     */
+    private boolean finalSaved(List<LocalDateTime> savedTimes, LocalDateTime lastTime){
+        LocalDateTime threshold = lastTime.minusMinutes(2);
+        for(LocalDateTime savedTime : savedTimes){
+            // threshold와 같거나 이후인 스냅샷이 존재한다면 true
+            if(!savedTime.isBefore(threshold)){
+                return true;
+            }
+        }
+        return false;
+    }
     private static RestTemplate buildRestTemplate() {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(5_000);
         factory.setReadTimeout(20_000);
         return new RestTemplate(factory);
     }
-
-    /** 기존 수집과 같은 25개 등수 (1~10, 20, 30, 50, 100, 200, 300, 500, 1000, 2000, 3000, 5000, 10000, 30000, 50000, 100000) */
-    private static Set<Integer> buildTargetRanks() {
-        Set<Integer> ranks = new HashSet<>();
-        for (int i = 1; i <= 10; i++) ranks.add(i);
-        ranks.addAll(List.of(20, 30, 50, 100, 200, 300, 500, 1000, 2000, 3000, 5000, 10000, 30000, 50000, 100000));
-        return Collections.unmodifiableSet(ranks);
-    }
-
 }

@@ -1,4 +1,4 @@
-package com.example.demo.crawler.dto;
+package com.example.demo.collector.dto;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import lombok.Getter;

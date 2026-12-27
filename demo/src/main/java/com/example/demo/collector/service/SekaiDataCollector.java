@@ -1,8 +1,8 @@
-package com.example.demo.crawler.service; // 기존 파일의 package 줄에 맞추세요
+package com.example.demo.collector.service;
 
-import com.example.demo.crawler.dto.CardJsonDto;
-import com.example.demo.crawler.dto.EventJsonDto;
-import com.example.demo.crawler.dto.RankingResponseDto;
+import com.example.demo.collector.dto.CardJsonDto;
+import com.example.demo.collector.dto.EventJsonDto;
+import com.example.demo.collector.dto.RankingResponseDto;
 import com.example.demo.card.entity.CardMaster;
 import com.example.demo.event.entity.Event;
 import com.example.demo.ranking.entity.EventRankingSnapshot;
@@ -11,40 +11,38 @@ import com.example.demo.card.repository.CardMasterRepository;
 import com.example.demo.ranking.repository.EventRankingSnapshotRepository;
 import com.example.demo.event.repository.EventRepository;
 import com.example.demo.player.repository.PlayerRepository;
+import com.example.demo.ranking.service.RankingCacheEvictor;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.cache.Cache;
-import org.springframework.cache.CacheManager;
-import org.springframework.cache.annotation.CacheEvict;
-import org.springframework.context.event.EventListener;
 import org.springframework.http.*;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestTemplate;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 
+/** 외부 JSON API를 주기적으로 호출해 이벤트·카드·랭킹을 DB에 동기화한다 */
 @Component
 @RequiredArgsConstructor
 @Slf4j
-public class SekaiCrawlerScheduler {
+public class SekaiDataCollector {
 
-    private final RestTemplate restTemplate = new RestTemplate();
+    // 기존: private final RestTemplate restTemplate = new RestTemplate();
+    private final RestTemplate restTemplate = buildRestTemplate();
     private final EventRankingSnapshotRepository snapshotRepository;
     private final PlayerRepository playerRepository;
     private final EventRepository eventRepository;
     private final CardMasterRepository cardMasterRepository;
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private final CacheManager cacheManager;
+    private final RankingCacheEvictor cacheEvictor;
+    private final TransactionTemplate transactionTemplate;
     private static final String EVENTS_JSON_URL =
             "https://raw.githubusercontent.com/Sekai-World/sekai-master-db-diff/main/events.json";
     private static final String CARDS_JSON_URL =
@@ -53,17 +51,8 @@ public class SekaiCrawlerScheduler {
             "https://storage.sekai.best/sekai-jp-assets/thumbnail/chara/";
     private static final String RANKING_API_URL = "https://api.sekai.best/event/live?region=jp";
 
-    //이벤트 종료(aggregateAt) 후 이 시간이 지난 시점의 스냅샷을 최종본으로 보고 수집을 멈춤
-    private static final int FINAL_SNAPSHOT_DELAY_MINUTES = 30;
-
-    @EventListener(ApplicationReadyEvent.class)
-    public void initDataOnStartup() {
-        log.info("=== 애플리케이션 가동: 마스터 데이터 및 랭킹 초기 동기화 시작 ===");
-
-         //   syncEvents();
-        //    syncCards();
-         //   collectRankingData();
-    }
+    private static final long COLLECT_INTERVAL_MS = 5 * 60 * 1000;
+    private static final long COLLECT_INITIAL_DELAY_MS = 10 * 60 * 1000;
 
     @Scheduled(cron = "0 0 4 * * *")
     public void syncMasterData() {
@@ -123,9 +112,9 @@ public class SekaiCrawlerScheduler {
             log.error("카드 마스터 동기화 에러", e);
         }
     }
-    //10분마다 랭킹 수집함
-    @Scheduled(fixedRate = 300000, initialDelay=600000)
-    @Transactional
+
+    /** 기동 10분 뒤부터 5분마다 실시간 랭킹을 수집한다 */
+    @Scheduled(fixedRate = COLLECT_INTERVAL_MS, initialDelay = COLLECT_INITIAL_DELAY_MS)
     public void collectRankingData() {
         log.info("=== 랭킹 데이터 수집 시작 ===");
         try {
@@ -134,6 +123,7 @@ public class SekaiCrawlerScheduler {
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36");
             headers.set("Accept", "application/json, text/plain, */*");
 
+            // 외부 API 통신은 트랜젝션 밖에서 수행
             ResponseEntity<RankingResponseDto> response = restTemplate.exchange(
                     RANKING_API_URL, HttpMethod.GET, new HttpEntity<Void>(headers), RankingResponseDto.class);
 
@@ -153,36 +143,28 @@ public class SekaiCrawlerScheduler {
                         .orElseGet(() -> eventRepository.save(new Event(currentEventId)));
             }
 
-            LocalDateTime now = LocalDateTime.now(ZoneId.of("Asia/Tokyo")).truncatedTo(ChronoUnit.MINUTES);
+            LocalDateTime now = LocalDateTime.now(RankingCollectPolicy.ZONE).truncatedTo(ChronoUnit.MINUTES);
             if (snapshotRepository.existsByEventIdAndRecordedAt(currentEventId, now)) {
                 log.info("이미 {} 시각 스냅샷이 있어 수집 생략", now);
                 return;
             }
             // 이벤트 종료 후: 최종 스냅샷이 이미 저장됐으면 더 쌓지 않음 (이전 이벤트는 그대로 보존)
             if (event.getAggregateAt() != null && now.isAfter(event.getAggregateAt())) {
-                LocalDateTime finalAfter = event.getAggregateAt().plusMinutes(FINAL_SNAPSHOT_DELAY_MINUTES);
+                LocalDateTime finalAfter = event.getAggregateAt().plusMinutes(RankingCollectPolicy.FINAL_SNAPSHOT_DELAY_MINUTES);
                 if (snapshotRepository.existsByEventIdAndRecordedAtGreaterThanEqual(currentEventId, finalAfter)) {
                     log.info("이벤트 {} 종료 및 최종 집계 저장 완료 - 수집 생략", currentEventId);
                     return;
                 }
             }
 
-            Set<Integer> targetRanks = new HashSet<>();
-            for (int i = 1; i <= 10; i++) targetRanks.add(i);
-            targetRanks.addAll(List.of(20, 30, 50, 100, 200, 300,
-                    500, 1000, 2000, 3000, 5000, 10000, 30000, 50000, 100000));
-
             List<EventRankingSnapshot> snapshotList = new ArrayList<>();
             Map<Long, Player> playerMap = new HashMap<>();
 
             for (RankingResponseDto.RankingItem item : rankings) {
-                Integer rank = item.getRank();
-                if (rank == null || !targetRanks.contains(rank)) continue;
+                if (!RankingCollectPolicy.isTarget(item)) continue;
 
                 String userName = item.getName();
-                Long userId = item.getUserId() != null
-                        ? item.getUserId()
-                        : (long) Math.abs(String.valueOf(userName).hashCode());
+                Long userId = RankingCollectPolicy.resolveUserId(item);
 
                 RankingResponseDto.UserCard card = item.getUserCard();
 
@@ -190,7 +172,7 @@ public class SekaiCrawlerScheduler {
                         currentEventId,
                         userId,
                         userName,
-                        rank,
+                        item.getRank(),
                         item.getScoreAsLong(),
                         now,
                         card != null ? card.getCardId() : null,
@@ -208,41 +190,29 @@ public class SekaiCrawlerScheduler {
             }
 
             if (!snapshotList.isEmpty()) {
-                playerRepository.saveAll(playerMap.values());
-                snapshotRepository.saveAll(snapshotList);
-                evictRankingCachesAfterCommit();
+                transactionTemplate.executeWithoutResult(status -> {
+                    playerRepository.saveAll(playerMap.values());
+                    snapshotRepository.saveAll(snapshotList);
+                    cacheEvictor.evictAfterCommit();
+                });
                 log.info("랭킹 수집 완료: event {} / {}건 스냅샷, {}명 유저", currentEventId,
                         snapshotList.size(), playerMap.size());
             }
 
         } catch (Exception e) {
-            log.error("크롤링 중 오류 발생", e);
+            log.error("랭킹 수집 중 오류 발생", e);
         }
     }
 
     private LocalDateTime toLocal(long epochMillis) {
-        return LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMillis), ZoneId.of("Asia/Tokyo"));
-    }
-    //DB에 저장된 데이터를 비운다.
-    private void evictRankingCachesAfterCommit() {
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    evictRankingCaches();
-                }
-            });
-        } else {
-            // 서버 시작 시 호출처럼 트랜잭션 밖에서 실행된 경우
-            evictRankingCaches();
-        }
+        return LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMillis), RankingCollectPolicy.ZONE);
     }
 
-    private void evictRankingCaches() {
-        for (String name : List.of("latestRanking", "singleRankTrend")) {
-            Cache cache = cacheManager.getCache(name);
-            if (cache != null) cache.clear();
-        }
+    // 연결, 종료시간을 설정한 커스텀 restTemplate
+    private static RestTemplate buildRestTemplate() {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(Duration.ofSeconds(5));  // 연결 타임아웃 (5초)
+        factory.setReadTimeout(Duration.ofSeconds(10));    // 읽기 타임아웃 (10초)
+        return new RestTemplate(factory);
     }
-
 }
