@@ -44,4 +44,9 @@ public interface EventRankingSnapshotRepository extends JpaRepository<EventRanki
     List<EventRankingSnapshot> findByEventIdAndRankNumInAndRecordedAtIn
     (Integer eventId, Collection<Integer> ranks, Collection<LocalDateTime> times);
 
+
+    //과거의 랭킹 기록 수집
+    boolean existsByEventId(Integer eventId);
+
+
 }
