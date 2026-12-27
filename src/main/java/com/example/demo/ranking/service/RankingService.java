@@ -2,10 +2,10 @@ package com.example.demo.ranking.service; // 기존 파일의 package 줄에 맞
 
 import com.example.demo.ranking.dto.CutoffTrendResponseDto;
 import com.example.demo.ranking.dto.SnapshotDto;
-import com.example.demo.card.entity.CardMaster;
+import com.example.demo.card.entity.Card;
 import com.example.demo.event.entity.Event;
 import com.example.demo.ranking.entity.EventRankingSnapshot;
-import com.example.demo.card.repository.CardMasterRepository;
+import com.example.demo.card.repository.CardRepository;
 import com.example.demo.ranking.repository.EventRankingSnapshotRepository;
 import com.example.demo.event.repository.EventRepository;
 import lombok.RequiredArgsConstructor;
@@ -30,7 +30,7 @@ public class RankingService {
             "https://storage.sekai.best/sekai-jp-assets/thumbnail/chara/res001_no001_normal.webp";
 
     private final EventRankingSnapshotRepository snapshotRepository;
-    private final CardMasterRepository cardMasterRepository;
+    private final CardRepository cardRepository;
     private final EventRepository eventRepository;
 
     //최신 리더보드: 스냅샷에 저장된 cardId로 카드 마스터를 매핑
@@ -48,8 +48,8 @@ public class RankingService {
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
 
-        Map<Long, CardMaster> cardMap = cardMasterRepository.findAllById(cardIds).stream()
-                .collect(Collectors.toMap(CardMaster::getId, c -> c, (a, b) -> a));
+        Map<Long, Card> cardMap = cardRepository.findAllById(cardIds).stream()
+                .collect(Collectors.toMap(Card::getId, c -> c, (a, b) -> a));
         //카드가 올바로 전달됐는지 확인하는 디버거
         log.debug("리더보드 조회 event={} 카드 {}종 / 마스터 매핑 {}종", eventId, cardIds.size(), cardMap.size());
 
@@ -60,7 +60,7 @@ public class RankingService {
             Integer rarity = null;
             boolean afterTraining = false;
 
-            CardMaster card = s.getCardId() != null ? cardMap.get(s.getCardId()) : null;
+            Card card = s.getCardId() != null ? cardMap.get(s.getCardId()) : null;
             if (card != null) {
                 rarity = card.getRarity();
                 attrType = card.getAttrType();
